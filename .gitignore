@@ -25,3 +25,6 @@ src/config.json
 # OS files
 .DS_Store
 Thumbs.db
+
+# Local backups (may contain WiFi credentials)
+backup/

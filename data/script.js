@@ -478,6 +478,61 @@ function renderCustomText(lines) {
     ctx.textAlign = 'left';
   }
 }
+function renderSpace(lines) {
+  clear();
+  header(' SPACE LAUNCHES', '#915caf');
+  const f = (lines[1] || '').split('|');
+  if (f.length < 7 || !f[0]) { textCenter(100, 'LOADING...', C.DARKGREY, 2); return; }
+  const [mission, vehicle, agency, country, when, countdown, status, location] = f;
+  text(4, 27, 'NEXT LAUNCH', C.LIGHTGREY, 1);
+  const sc = status === 'Go' ? C.GREEN : (status === 'TBC' ? C.YELLOW : (status === 'Hold' ? C.RED : C.LIGHTGREY));
+  text(244, 27, 'STATUS: ' + (status || '?'), sc, 1);
+  text(4, 38, countdown, C.WHITE, countdown.length * 24 > 312 ? 3 : 4);
+  text(4, 76, mission.substring(0, 26), C.YELLOW, 2);
+  text(4, 94, vehicle.substring(0, 26), C.CYAN, 2);
+  hline(4, 114, 312, C.CYAN);
+  text(4, 118, 'AGENCY', C.LIGHTGREY, 1); text(172, 118, 'COUNTRY', C.LIGHTGREY, 1);
+  text(4, 128, agency.substring(0, 13), C.ORANGE, 2);
+  text(172, 128, country.substring(0, 12), '#adff2f', 2);
+  hline(4, 148, 312, C.CYAN);
+  text(4, 152, 'LAUNCH TIME', C.LIGHTGREY, 1);
+  text(4, 162, when, C.WHITE, 2);
+  text(4, 182, (location || '').substring(0, 52), C.LIGHTGREY, 1);
+  hline(4, 194, 312, C.DARKGREY);
+  let y = 206;
+  lines.slice(2).forEach(l => {
+    const p = l.split('|');
+    if (p[0] !== 'NEXT') return;
+    text(4, y, ((p[2] || '') + ' - ' + (p[1] || '')).substring(0, 30), C.WHITE, 1);
+    text(190, y, p[3] || '', C.LIGHTGREY, 1);
+    text(262, y, p[4] || '', '#adff2f', 1);
+    y += 16;
+  });
+}
+function renderFace(lines) {
+  clear();
+  header(' FACE', '#ffc0cb');
+  const [mood, speech, note] = (lines[1] || '').split('|');
+  const m = (mood || 'CONTENT');
+  const col = { ANGRY: '#ff4400', SAD: '#5ba5ff', LOVE: '#ff6ec7', SURPRISED: '#ffffff',                 WET: '#4090ff', SICK: '#a0ff00', SLEEPY: '#007a96', SLEEPING: '#007a96', HAPPY: '#5dffa0', GIGGLY: '#5dffa0' }[m] || C.CYAN;
+  const closed = (m === 'SLEEPING' || m === 'OUCHED' || m === 'OUCH');
+  const happy = (m === 'HAPPY' || m === 'GIGGLY' || m === 'LOVE');
+  const sad = (m === 'SAD' || m === 'WET' || m === 'SICK' || m === 'ANGRY');
+  text(4, 27, 'MOOD ' + m, C.YELLOW, 1);
+  if (note) { ctx.textAlign = 'right'; text(250, 27, note, C.CYAN, 1); ctx.textAlign = 'left'; }
+  ctx.fillStyle = col;
+  [88, 232].forEach(cx => {
+    const h = closed ? 6 : (m === 'SLEEPY' || m === 'BORED' ? 44 : 88);
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(cx - 42, 92 - h / 2, 84, h, Math.min(24, h / 2)); else ctx.rect(cx - 42, 92 - h / 2, 84, h);
+    ctx.fill();
+    if (happy) { ctx.fillStyle = C.BLACK; ctx.beginPath(); ctx.ellipse(cx, 92 + 28, 60, 52, 0, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = col; }
+  });
+  ctx.strokeStyle = col; ctx.lineWidth = 4; ctx.beginPath();
+  const curve = happy ? 14 : (sad ? -10 : 5);
+  ctx.moveTo(130, 162); ctx.quadraticCurveTo(160, 162 + curve * 2, 190, 162); ctx.stroke();
+  if (speech) textCenter(214, speech.substring(0, 30), C.WHITE, 2);
+}
 function renderLoading() {
   clear();
   ctx.fillStyle = C.LIGHTGREY;
@@ -521,17 +576,9 @@ function renderPreview(j) {
   const raw = (j.preview || '').trim();
   if (!raw) { renderLoading(); return; }
   const lines = raw.split('\n').map(l => l.trim());
-  switch (j.mode) {
-    case 1: renderFlight(lines); break;
-    case 2: renderAirport(lines); break;
-    case 3: renderRadar(lines, j.range_km); break;
-    case 4: renderWeather(lines); break;
-    case 5: renderClock(lines); break;
-    case 6: renderSystem(lines); break;
-    case 7: renderGIF(); break;
-    case 10: renderCustomText(lines); break;
-    default: renderLoading();
-  }
+  const id = modeIdByNum[j.mode];
+  const renderer = id && previewRenderers[id];
+  if (renderer) renderer(lines, j); else renderLoading();
 }
 // ─── Toast ────────────────────────────────────────────────────────────────────
 function toast(msg) {
@@ -585,6 +632,65 @@ function highlightMode(m) {
   });
 }
 // ─── Cycle Mode Checkboxes ────────────────────────────────────────────────────
+// Screens come from the device (/api/modes), so adding a screen on the firmware needs no dashboard edit.
+let modeList = [];
+const modeIdByNum = {};
+// Live-preview renderers keyed by screen id. A screen without an entry shows the loading view.
+const previewRenderers = {
+  flight:  (lines) => renderFlight(lines),
+  airport: (lines) => renderAirport(lines),
+  map:     (lines, j) => renderRadar(lines, j.range_km),
+  weather: (lines) => renderWeather(lines),
+  clock:   (lines) => renderClock(lines),
+  system:  (lines) => renderSystem(lines),
+  gif:     () => renderGIF(),
+  text:    (lines) => renderCustomText(lines),
+  face:    (lines) => renderFace(lines),
+  space:   (lines) => renderSpace(lines),
+};
+async function loadModes() {
+  try {
+    const r = await fetch('/api/modes');
+    modeList = await r.json();
+  } catch (e) {
+    console.error('Mode list load failed', e);
+    return;
+  }
+  const grid = document.getElementById('mode-grid');
+  const cycle = document.getElementById('cycle-modes');
+  if (grid) grid.innerHTML = '';
+  if (cycle) cycle.innerHTML = '';
+  modeList.forEach(s => {
+    modeIdByNum[s.m] = s.id;
+    if (grid) {
+      const btn = document.createElement('button');
+      btn.className = 'mode-btn';
+      btn.dataset.m = s.m;
+      btn.id = 'mb-' + s.id;
+      btn.textContent = s.icon + ' ' + s.label;
+      btn.addEventListener('click', async () => {
+        await fetch('/api/mode?m=' + s.m);
+        currentMode = s.m;
+        highlightMode(currentMode);
+        toast(s.label + ' mode set');
+        setTimeout(updateStatus, 1500);
+      });
+      grid.appendChild(btn);
+    }
+    if (cycle) {
+      const label = document.createElement('label');
+      label.style.cssText = 'display:flex; align-items:center; gap:5px; margin:0;';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'cycle-mode-cb';
+      cb.dataset.mode = s.m;
+      label.appendChild(cb);
+      label.appendChild(document.createTextNode(' ' + s.label));
+      cycle.appendChild(label);
+    }
+  });
+  highlightMode(currentMode);
+}
 function setCycleModeCheckboxes(csv) {
   const enabled = (csv || '').split(',').map(s => s.trim()).filter(Boolean);
   document.querySelectorAll('.cycle-mode-cb').forEach(cb => {
@@ -597,17 +703,6 @@ function getCycleModesCsv() {
     .map(cb => cb.dataset.mode)
     .join(',');
 }
-// ─── Mode Switch ──────────────────────────────────────────────────────────────
-document.querySelectorAll('.mode-btn').forEach(btn => {
-  btn.addEventListener('click', async () => {
-    const m = btn.dataset.m;
-    await fetch('/api/mode?m=' + m);
-    currentMode = parseInt(m);
-    highlightMode(currentMode);
-    toast(btn.textContent.trim() + ' mode set');
-    setTimeout(updateStatus, 1500);
-  });
-});
 // ─── Load Config ──────────────────────────────────────────────────────────────
 async function loadConfig() {
   try {
@@ -624,7 +719,7 @@ async function loadConfig() {
     if (document.getElementById('f-glider')) document.getElementById('f-glider').checked = c.f_glider || false;
     if (document.getElementById('auto-cycle')) document.getElementById('auto-cycle').checked = c.auto_cycle || false;
     if (document.getElementById('cycle-mins')) document.getElementById('cycle-mins').value = c.cycle_mins || 1;
-    setCycleModeCheckboxes(c.cycle_modes || '1,2,3,4,5,6,7');
+    setCycleModeCheckboxes(c.cycle_modes || '');
     if (document.getElementById('btn-pin')) document.getElementById('btn-pin').value = c.btn_pin !== undefined ? c.btn_pin : 0;
     if (document.getElementById('custom-text')) document.getElementById('custom-text').value = c.custom_text || '';
     if (document.getElementById('text-style')) document.getElementById('text-style').value = c.text_style !== undefined ? c.text_style : 0;
@@ -855,7 +950,6 @@ window.addEventListener('DOMContentLoaded', () => {
   canvas = document.getElementById('tft');
   ctx = canvas.getContext('2d');
   renderLoading();
-  loadConfig();
-  updateStatus();
+  loadModes().then(() => { loadConfig(); updateStatus(); });
   setInterval(updateStatus, 3000);
 });

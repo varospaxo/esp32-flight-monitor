@@ -8,9 +8,10 @@
 #include "Display.h"
 #include "WiFiHelper.h"
 #include "Utils.h"
-#include "FlightData.h"
-#include "Modes.h"
+#include "DataHub.h"
+#include "Screens.h"
 #include "WebServerHelper.h"
+
 // ─── Globals Definition ───────────────────────────────────────────────────────
 SemaphoreHandle_t configMutex  = nullptr;
 SemaphoreHandle_t previewMutex = nullptr;
@@ -19,26 +20,22 @@ volatile bool weatherOk = false;
 volatile bool updating    = false;
 volatile bool savePending = false;
 String        preview     = "";
-unsigned long lastUpdate    = 0;
 unsigned long lastModeCycle = 0;
 unsigned long lastSuccess   = 0;
-unsigned long lastInference = 0;
 int gifDelayMs = 100;
 volatile bool gifUploadPending = false;
+
 // ─── Setup ────────────────────────────────────────────────────────────────────
 void setup() {
   Serial.begin(115200);
   // Mutexes first -- everything else may touch shared state.
   configMutex  = xSemaphoreCreateMutex();
   previewMutex = xSemaphoreCreateMutex();
+
   if (!LittleFS.begin(true)) Log.println("LittleFS mount failed");
   loadConfig();
-  connectWiFi();
-  long c_offset;
-  xSemaphoreTake(configMutex, portMAX_DELAY);
-  c_offset = tzOffset;
-  xSemaphoreGive(configMutex);
-  configTime(c_offset, 0, "pool.ntp.org", "time.nist.gov");
+
+  // Bring the display up before the (slow) WiFi connect so the user sees progress.
 #if defined(TFT_BL) && defined(TFT_BACKLIGHT_ON)
   pinMode(TFT_BL, OUTPUT);
   digitalWrite(TFT_BL, TFT_BACKLIGHT_ON);
@@ -46,30 +43,100 @@ void setup() {
   tft.init();
   tft.setRotation(1);
   tftClear();
-  // Setup jpeg decoder
   TJpgDec.setJpgScale(1);
   TJpgDec.setSwapBytes(true); // TFT_eSPI requires byte swapping
   TJpgDec.setCallback(tft_output);
+  drawText("BOOTING...\nCONNECTING WIFI...");
+
+  connectWiFi();
+
+  long c_offset;
   int bPin;
-  xSemaphoreTake(configMutex, portMAX_DELAY);
-  bPin = btnPin;
-  xSemaphoreGive(configMutex);
-  if (bPin >= 0 && bPin <= 39) pinMode(bPin, INPUT_PULLUP);
-  else Log.printf("Invalid btnPin: %d, skipping pinMode\n", bPin);
-  drawText("BOOTING...");
-  setupServer();
   bool c_telnet_en;
   xSemaphoreTake(configMutex, portMAX_DELAY);
+  c_offset = tzOffset;
+  bPin = btnPin;
   c_telnet_en = telnetEnabled;
   xSemaphoreGive(configMutex);
+  configTime(c_offset, 0, "pool.ntp.org", "time.nist.gov");
+
+  if (bPin >= 0 && bPin <= 39) pinMode(bPin, INPUT_PULLUP);
+  else Log.printf("Invalid btnPin: %d, skipping pinMode\n", bPin);
+
+  setupServer();
   if (c_telnet_en) {
     Log.startServer();
   }
+
+  dataHubBegin();   // network fetching runs on its own task from here on
+
   String ipStr = (WiFi.status() == WL_CONNECTED) ? WiFi.localIP().toString() : "AP: 192.168.4.1";
-  drawText("READY\nIP " + ipStr + "\nMode " + String(mode));
+  drawText("READY\nIP " + ipStr);
   lastModeCycle = millis();
 }
-// ─── Loop (Core 1) ────────────────────────────────────────────────────────────
+
+// ─── Mode switching helpers ───────────────────────────────────────────────────
+// Only changes which screen is wanted. The screen manager does the actual enter/leave/draw.
+static void gotoScreen(int legacyId, bool persist) {
+  xSemaphoreTake(configMutex, portMAX_DELAY);
+  mode = legacyId;
+  if (persist) saveConfig();
+  xSemaphoreGive(configMutex);
+  lastModeCycle = millis();
+}
+
+// ─── Non-blocking touch tracking ──────────────────────────────────────────────
+// Samples once per loop pass. A gesture completes when the finger lifts (or after 600 ms).
+enum TouchState { TOUCH_IDLE, TOUCH_TRACKING, TOUCH_WAIT_RELEASE };
+static TouchState touchState = TOUCH_IDLE;
+static TouchPoint touchStart = {0, 0}, touchEnd = {0, 0};
+static unsigned long touchT0 = 0, touchLastDown = 0;
+
+static bool pollTouch(TouchPoint& outStart, TouchPoint& outEnd) {
+  uint16_t x, y;
+  bool down = tft.getTouch(&x, &y);
+  unsigned long now = millis();
+  switch (touchState) {
+    case TOUCH_IDLE:
+      if (down) {
+        touchStart = {x, y}; touchEnd = touchStart;
+        touchT0 = touchLastDown = now;
+        touchState = TOUCH_TRACKING;
+        screensTouch(TP_DOWN, x, y);
+      }
+      return false;
+    case TOUCH_TRACKING:
+      if (down) {
+        touchEnd = {x, y};
+        touchLastDown = now;
+        screensTouch(TP_MOVE, x, y);
+        if (now - touchT0 >= 600) {          // held too long: treat as finished
+          touchState = TOUCH_WAIT_RELEASE;
+          outStart = touchStart; outEnd = touchEnd;
+          return true;
+        }
+        return false;
+      }
+      if (now - touchLastDown < 25) return false;   // ignore single dropped samples mid-drag
+      touchState = TOUCH_IDLE;
+      screensTouch(TP_UP, touchEnd.x, touchEnd.y);
+      outStart = touchStart; outEnd = touchEnd;
+      return true;
+    case TOUCH_WAIT_RELEASE:
+      if (down) {
+        touchLastDown = now;
+        touchEnd = {x, y};
+        screensTouch(TP_MOVE, x, y);
+      } else if (now - touchLastDown >= 25) {
+        touchState = TOUCH_IDLE;
+        screensTouch(TP_UP, touchEnd.x, touchEnd.y);
+      }
+      return false;
+  }
+  return false;
+}
+
+// ─── Loop (Core 1): input + drawing only. No network calls. ──────────────────
 void loop() {
   handleDNS();
   ElegantOTA.loop();
@@ -80,7 +147,6 @@ void loop() {
   int c_cycleMins;
   String c_cycleModes;
   int c_btnPin;
-  int c_customTextStyle;
 
   xSemaphoreTake(configMutex, portMAX_DELAY);
   c_mode = mode;
@@ -88,176 +154,67 @@ void loop() {
   c_cycleMins = cycleMins;
   c_cycleModes = cycleModes;
   c_btnPin = btnPin;
-  c_customTextStyle = customTextStyle;
   xSemaphoreGive(configMutex);
 
-  // 1. Hardware button press handling (debounce 400ms)
+  // 1. Hardware button (debounce 400ms)
   static unsigned long lastBtnPress = 0;
   if (c_btnPin >= 0 && c_btnPin <= 39 && digitalRead(c_btnPin) == LOW && (millis() - lastBtnPress > 400)) {
     lastBtnPress = millis();
-    int nextMode = getNextCycleMode(c_mode, c_cycleModes);
-    xSemaphoreTake(configMutex, portMAX_DELAY);
-    mode = nextMode;
-    c_mode = nextMode;
-    saveConfig();
-    xSemaphoreGive(configMutex);
-    lastModeCycle = millis();
+    c_mode = getNextCycleMode(c_mode, c_cycleModes);
+    gotoScreen(c_mode, true);
     Log.printf("Button press: switched to mode %d\n", c_mode);
-    updateMode();
-    lastUpdate = millis();
   }
 
-  // 1b. Touch swipe handling — poll in a tight loop to capture end position before finger lifts
-  uint16_t tx, ty;
-  if (tft.getTouch(&tx, &ty)) {
-    TouchPoint touchStart = {tx, ty};
-    TouchPoint touchEnd   = {tx, ty};
-    unsigned long t0 = millis();
-
-    // Keep sampling until finger lifts or 600ms timeout
-    while (millis() - t0 < 600) {
-      delay(8);
-      if (!tft.getTouch(&tx, &ty)) break;
-      touchEnd.x = tx;
-      touchEnd.y = ty;
-    }
-
-    unsigned long dur = millis() - t0;
-    Log.printf("Touch: (%d,%d)->(%d,%d) %lums\n",
-               touchStart.x, touchStart.y, touchEnd.x, touchEnd.y, dur);
-
-    SwipeDirection swipe = detectSwipe(touchStart, touchEnd);
-
+  // 2. Touch: swipes change screen, taps go to the active screen
+  TouchPoint ts, te;
+  if (pollTouch(ts, te)) {
+    Log.printf("Touch: (%d,%d)->(%d,%d)\n", ts.x, ts.y, te.x, te.y);
+    SwipeDirection swipe = detectSwipe(ts, te, screensSwipeMinPx());
     if (swipe == SWIPE_LEFT) {
-      int nextMode = getNextCycleMode(c_mode, c_cycleModes);
-      xSemaphoreTake(configMutex, portMAX_DELAY);
-      mode = nextMode; c_mode = nextMode; saveConfig();
-      xSemaphoreGive(configMutex);
-      lastModeCycle = millis();
+      c_mode = getNextCycleMode(c_mode, c_cycleModes);
+      gotoScreen(c_mode, true);
       Log.printf("Swipe left -> mode %d\n", c_mode);
-      updateMode(); lastUpdate = millis();
-
     } else if (swipe == SWIPE_RIGHT) {
-      // Find previous mode in cycle list
-      int modeList[NUM_CYCLE_MODES]; int count = 0;
-      for (int i = 0; i < NUM_CYCLE_MODES; i++) {
-        int m = CYCLE_MODE_LIST[i];
-        if (cycleModeEnabled(c_cycleModes, m)) modeList[count++] = m;
-      }
-      int prevMode = count > 0 ? modeList[count - 1] : c_mode; // default: wrap to last
-      for (int i = 1; i < count; i++)
-        if (modeList[i] == c_mode) { prevMode = modeList[i - 1]; break; }
-      xSemaphoreTake(configMutex, portMAX_DELAY);
-      mode = prevMode; c_mode = prevMode; saveConfig();
-      xSemaphoreGive(configMutex);
-      lastModeCycle = millis();
+      c_mode = getPrevCycleMode(c_mode, c_cycleModes);
+      gotoScreen(c_mode, true);
       Log.printf("Swipe right -> mode %d\n", c_mode);
-      updateMode(); lastUpdate = millis();
-
-    } else if (swipe == SWIPE_UP) {
-      xSemaphoreTake(configMutex, portMAX_DELAY);
-      mode = 8; c_mode = 8;
-      xSemaphoreGive(configMutex);
-      Log.println("Swipe up -> settings");
-      updateMode(); lastUpdate = millis();
-
-    } else if (swipe == SWIPE_DOWN) {
-      xSemaphoreTake(configMutex, portMAX_DELAY);
-      mode = 9; c_mode = 9;
-      xSemaphoreGive(configMutex);
-      Log.println("Swipe down -> network info");
-      updateMode(); lastUpdate = millis();
-
-    } else {
-      // Tap — handle settings button presses
-      if (c_mode == 8) {
-        int action = handleSettingsTouch(touchStart.x, touchStart.y);
-        if (action == 1) {
-          xSemaphoreTake(configMutex, portMAX_DELAY);
-          autoCycle = !autoCycle; saveConfig();
-          xSemaphoreGive(configMutex);
-          Log.printf("Auto-cycle -> %s\n", autoCycle ? "ON" : "OFF");
-          updateMode(); lastUpdate = millis();
-        } else if (action >= 100) {
-          int modeNum = action - 100;
-          xSemaphoreTake(configMutex, portMAX_DELAY);
-          bool currentlyOn = cycleModeEnabled(cycleModes, modeNum);
-          String newCycles = "";
-          for (int i = 0; i < NUM_CYCLE_MODES; i++) {
-            int m = CYCLE_MODE_LIST[i];
-            bool keep = (m == modeNum) ? !currentlyOn : cycleModeEnabled(cycleModes, m);
-            if (keep) {
-              if (newCycles.length() > 0) newCycles += ",";
-              newCycles += String(m);
-            }
-          }
-          String normalized = normalizeCycleModes(newCycles);
-          if (normalized.length() > 0) {
-            cycleModes = normalized;
-            saveConfig();
-          } else {
-            Log.println("Ignoring toggle: at least one cycle mode must stay enabled");
-          }
-          xSemaphoreGive(configMutex);
-          Log.printf("Mode %d toggled, cycles: %s\n", modeNum, cycleModes.c_str());
-          updateMode(); lastUpdate = millis();
-        }
-      } else if (c_mode == 9) {
-        int action = handleNetworkTouch(touchStart.x, touchStart.y);
-        if (action == 1) {
-          Log.println("Network info: Forget WiFi armed, awaiting confirmation");
-          updateMode(); lastUpdate = millis();
-        } else if (action == 2) {
-          Log.println("Network info: Factory Reset armed, awaiting confirmation");
-          updateMode(); lastUpdate = millis();
-        } else if (action == 3) {
-          Log.println("Network info: confirmation cancelled/expired");
-          updateMode(); lastUpdate = millis();
-        } else if (action == 11) {
-          Log.println("Network info: Forget WiFi CONFIRMED, clearing credentials and rebooting");
-          xSemaphoreTake(configMutex, portMAX_DELAY);
-          ssid = ""; pass = "";
-          bool ok = saveConfig();
-          xSemaphoreGive(configMutex);
-          drawText(ok ? "WIFI FORGOTTEN\nREBOOTING..." : "SAVE FAILED");
-          delay(800);
-          if (ok) ESP.restart();
-        } else if (action == 12) {
-          Log.println("Network info: Factory Reset CONFIRMED, wiping config and rebooting");
-          drawText("FACTORY RESET\nREBOOTING...");
-          LittleFS.remove("/config.json");
-          delay(800);
-          ESP.restart();
-        }
+    } else if (swipe == SWIPE_UP || swipe == SWIPE_DOWN) {
+      const ScreenDef* target = screenForGesture(swipe == SWIPE_UP ? GESTURE_SWIPE_UP : GESTURE_SWIPE_DOWN);
+      if (target) {
+        c_mode = target->legacyId;
+        gotoScreen(c_mode, false);
+        Log.printf("Swipe -> %s\n", target->id);
       }
+    } else {
+      screensTap(ts.x, ts.y);   // tap: the screen decides what it means
     }
+    // Config may have changed (e.g. toggles on the settings screen)
+    xSemaphoreTake(configMutex, portMAX_DELAY);
+    c_mode = mode;
+    c_autoCycle = autoCycle;
+    c_cycleMins = cycleMins;
+    c_cycleModes = cycleModes;
+    xSemaphoreGive(configMutex);
   }
 
-  // 2. Auto-Cycle Modes feature
+  // 3. Auto-cycle (never pulls you away from a non-cycle screen such as Settings)
   if (c_autoCycle) {
+    const ScreenDef* cur = screenByLegacyId(c_mode);
     if (lastModeCycle == 0) lastModeCycle = millis();
     unsigned long cycleIntervalMs = (unsigned long)max(1, c_cycleMins) * 60000UL;
-    if (millis() - lastModeCycle >= cycleIntervalMs) {
-      lastModeCycle = millis();
-      int nextMode = getNextCycleMode(c_mode, c_cycleModes);
-      xSemaphoreTake(configMutex, portMAX_DELAY);
-      mode = nextMode;
-      c_mode = nextMode;
-      saveConfig();
-      xSemaphoreGive(configMutex);
+    if (cur && cur->inCycle && millis() - lastModeCycle >= cycleIntervalMs) {
+      c_mode = getNextCycleMode(c_mode, c_cycleModes);
+      gotoScreen(c_mode, true);
       Log.printf("Auto-cycle: switching to mode %d\n", c_mode);
-      updateMode();
-      lastUpdate = millis();
     }
   }
 
-  // 3. Regular refresh for current mode
-  unsigned long interval = (c_mode == 5) ? 1000UL : ((c_mode == 6) ? 15000UL : ((c_mode == 8 || c_mode == 9) ? 30000UL : 10000UL));
-  if (c_mode == 7) interval = gifDelayMs;
-  if (c_mode == 10 && c_customTextStyle == 1) interval = 60UL; // marquee needs frequent redraws to animate
-  if (millis() - lastUpdate > interval) {
-    if (c_mode != 7) Log.printf("Loop: trigger refresh for mode %d\n", c_mode);
-    updateMode();
-    lastUpdate = millis();
-  }
+  // 4. Draw the active screen when due. Mode changes from touch, button, auto-cycle
+  //    or the web API are all picked up here through the `mode` config value.
+  xSemaphoreTake(configMutex, portMAX_DELAY);
+  c_mode = mode;
+  xSemaphoreGive(configMutex);
+  screensSync(c_mode);
+
+  delay(5);   // yield; touch is sampled every pass
 }

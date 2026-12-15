@@ -2,7 +2,8 @@
 #include "Globals.h"
 #include "Config.h"
 #include "WiFiHelper.h"
-#include "FlightData.h"
+#include "Screens.h"
+#include "DataHub.h"
 #include <LittleFS.h>
 #include <ArduinoJson.h>
 #include <ElegantOTA.h>
@@ -95,7 +96,8 @@ void setupServer() {
     if (!checkAuth(req)) return;
     if (!req->hasParam("m")) { req->send(400, "text/plain", "missing m"); return; }
     int m = req->getParam("m")->value().toInt();
-    if (m < 1 || m > 10 || m == 8 || m == 9) { req->send(400, "text/plain", "m out of range"); return; }
+    const ScreenDef* target = screenByLegacyId(m);
+    if (!target || !target->inCycle) { req->send(400, "text/plain", "m out of range"); return; }
     xSemaphoreTake(configMutex, portMAX_DELAY);
     mode = m;
     saveConfig();
@@ -103,6 +105,23 @@ void setupServer() {
     lastModeCycle = millis();
     Log.printf("/api/mode -> mode=%d\n", m);
     req->send(200, "application/json", "{\"mode\":" + String(m) + "}");
+  });
+  // Screen list for the dashboard (mode buttons and cycle checkboxes are built from this)
+  server.on("/api/modes", HTTP_GET, [](AsyncWebServerRequest* req) {
+    if (!checkAuth(req)) return;
+    JsonDocument doc;
+    JsonArray arr = doc.to<JsonArray>();
+    for (int i = 0; i < screenCount(); i++) {
+      const ScreenDef* s = screenAt(i);
+      if (!s->inCycle) continue;   // settings / network are device-only screens
+      JsonObject o = arr.add<JsonObject>();
+      o["id"]    = s->id;
+      o["m"]     = s->legacyId;
+      o["label"] = s->label;
+      o["icon"]  = s->icon;
+    }
+    String r; serializeJson(doc, r);
+    req->send(200, "application/json", r);
   });
   server.on("/api/upload-gif", HTTP_POST,
     [](AsyncWebServerRequest* req) {
@@ -187,8 +206,7 @@ void setupServer() {
     if (hasLat) lat = strtof(req->getParam("lat", true)->value().c_str(), nullptr);
     if (hasLon) lon = strtof(req->getParam("lon", true)->value().c_str(), nullptr);
     if (hasLat || hasLon) {
-      inferred_apt_code = "---"; inferred_apt_name = ""; inferred_apt_city = "";
-      inferred_apt_icao = ""; inferred_apt_lat = 0; inferred_apt_lon = 0;
+      dataHubResetAirport();   // home moved: the old inferred airport no longer applies
     }
     if (hasRange)  range_km = req->getParam("range", true)->value().toInt();
     if (hasTz)     timezone = req->getParam("timezone", true)->value();
@@ -238,6 +256,7 @@ void setupServer() {
     bool r_telnet_en = telnetEnabled;
     xSemaphoreGive(configMutex);
     savePending = false;
+    dataHubKick();   // location/range/filters may have changed: refetch now
 
     // Apply telnet server state change if toggled
     if (r_telnet_en != oldTelnet) {

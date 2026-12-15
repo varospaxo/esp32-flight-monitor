@@ -21,16 +21,7 @@
   <!-- Mode Selector -->
   <section class="card">
     <h3>Mode</h3>
-    <div class="mode-grid">
-      <button class="mode-btn" data-m="1" id="mb1">✈ Flight Radar</button>
-      <button class="mode-btn" data-m="2" id="mb2">🛬 Airport</button>
-      <button class="mode-btn" data-m="3" id="mb3">🗺 Map</button>
-      <button class="mode-btn" data-m="4" id="mb4">🌤 Weather</button>
-      <button class="mode-btn" data-m="5" id="mb5">⏰ Clock</button>
-      <button class="mode-btn" data-m="6" id="mb6">⚙ System</button>
-      <button class="mode-btn" data-m="7" id="mb7">🎨 GIF</button>
-      <button class="mode-btn" data-m="10" id="mb10">📝 Text</button>
-    </div>
+    <div class="mode-grid" id="mode-grid"><!-- built from /api/modes --></div>
   </section>
   <!-- Display Preview -->
   <section class="card">
@@ -86,32 +77,7 @@
         </div>
       </div>
       <label>Cycle Modes</label>
-      <div style="display:flex; gap:10px 15px; flex-wrap:wrap; grid-column: 2;">
-        <label style="display:flex; align-items:center; gap:5px; margin:0;">
-          <input type="checkbox" class="cycle-mode-cb" data-mode="1"> Flight
-        </label>
-        <label style="display:flex; align-items:center; gap:5px; margin:0;">
-          <input type="checkbox" class="cycle-mode-cb" data-mode="2"> Airport
-        </label>
-        <label style="display:flex; align-items:center; gap:5px; margin:0;">
-          <input type="checkbox" class="cycle-mode-cb" data-mode="3"> Map
-        </label>
-        <label style="display:flex; align-items:center; gap:5px; margin:0;">
-          <input type="checkbox" class="cycle-mode-cb" data-mode="4"> Weather
-        </label>
-        <label style="display:flex; align-items:center; gap:5px; margin:0;">
-          <input type="checkbox" class="cycle-mode-cb" data-mode="5"> Clock
-        </label>
-        <label style="display:flex; align-items:center; gap:5px; margin:0;">
-          <input type="checkbox" class="cycle-mode-cb" data-mode="6"> System
-        </label>
-        <label style="display:flex; align-items:center; gap:5px; margin:0;">
-          <input type="checkbox" class="cycle-mode-cb" data-mode="7"> GIF
-        </label>
-        <label style="display:flex; align-items:center; gap:5px; margin:0;">
-          <input type="checkbox" class="cycle-mode-cb" data-mode="10"> Text
-        </label>
-      </div>
+      <div id="cycle-modes" style="display:flex; gap:10px 15px; flex-wrap:wrap; grid-column: 2;"><!-- built from /api/modes --></div>
       <label>Button Pin</label>
       <input type="number" id="btn-pin" min="-1" max="40" placeholder="0">
       <label>Timezone</label>

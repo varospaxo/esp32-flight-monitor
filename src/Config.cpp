@@ -1,18 +1,20 @@
 #include "Config.h"
 #include "Globals.h"
+#include "Screens.h"
 #include <LittleFS.h>
 String ssid     = "";
 String pass     = "";
 float  lat      = 0;
 float  lon      = 0;
 int    range_km = 10;
-int    mode     = 1;
+int    mode     = 0;      // screen legacyId; loadConfig() picks the first registered screen if unset/invalid
+volatile uint32_t configVersion = 0;
 int    units    = 0; // 0: Imperial, 1: Metric
 bool   filterGround  = false;
 bool   filterGliders = false;
 bool   autoCycle     = false;
 int    cycleMins     = 1;
-String cycleModes     = "1,2,3,4,5,6,7";
+String cycleModes     = "";      // filled from the screen registry in loadConfig()
 int    btnPin   = 0; // Default to GPIO 0 (often BOOT button)
 String timezone = "Asia/Kolkata";
 long   tzOffset = 19800;
@@ -23,7 +25,6 @@ String customText          = "";
 int    customTextStyle     = 0; // 0: Static, 1: Marquee
 int    customTextDirection = 0; // 0: Scroll Left, 1: Scroll Right
 bool   telnetEnabled       = true; // Default ON
-const int CYCLE_MODE_LIST[NUM_CYCLE_MODES] = {1, 2, 3, 4, 5, 6, 7, 10};
 bool readJson(const char* path, JsonDocument& doc) {
   File f = LittleFS.open(path, "r");
   if (!f) return false;
@@ -71,10 +72,17 @@ bool saveConfig() {
     LittleFS.remove(tmpPath);
     return false;
   }
+  configVersion = configVersion + 1;
   Log.printf("saveConfig OK: %u bytes  mode=%d autoCycle=%d cycleMins=%d\n", written, mode, autoCycle, cycleMins);
   return true;
 }
 void loadConfig() {
+  // Defaults come from the screen registry so no screen numbers live in this file.
+  xSemaphoreTake(configMutex, portMAX_DELAY);
+  if (const ScreenDef* first = screenAt(0)) mode = first->legacyId;
+  cycleModes = defaultCycleModes();
+  xSemaphoreGive(configMutex);
+
   JsonDocument doc;
   bool ok = readJson("/config.json", doc);
   if (!ok) {
@@ -97,7 +105,10 @@ void loadConfig() {
   if (doc["cycle_mins"].is<int>())        cycleMins = doc["cycle_mins"].as<int>();
   if (doc["cycle_modes"].is<const char*>()) {
     String nm = normalizeCycleModes(doc["cycle_modes"].as<String>());
-    cycleModes = nm.length() > 0 ? nm : String("1,2,3,4,5,6,7"); // corrupted/empty config file -> sane default
+    cycleModes = nm.length() > 0 ? nm : defaultCycleModes(); // corrupted/empty config file -> sane default
+  }
+  if (!screenByLegacyId(mode)) {                             // saved screen no longer exists
+    if (const ScreenDef* first = screenAt(0)) mode = first->legacyId;
   }
   if (doc["btn_pin"].is<int>())           btnPin   = doc["btn_pin"].as<int>();
   if (doc["timezone"].is<const char*>())  timezone = doc["timezone"].as<String>();
@@ -111,13 +122,18 @@ void loadConfig() {
   Log.printf("loadConfig: ssid=%s mode=%d autoCycle=%d cycleMins=%d cycleModes=%s telnet=%d\n", ssid.c_str(), mode, autoCycle, cycleMins, cycleModes.c_str(), (int)telnetEnabled);
 }
 
+
+// ─── Cycle list helpers ──────────────────────────────────────────────────────
+// The list is a CSV of screen legacy ids. Which ids are valid comes from the screen registry.
+#define MAX_CYCLE_ENTRIES 24
+
 static bool isValidCycleMode(int m) {
-  for (int i = 0; i < NUM_CYCLE_MODES; i++) if (CYCLE_MODE_LIST[i] == m) return true;
-  return false;
+  const ScreenDef* s = screenByLegacyId(m);
+  return s && s->inCycle;
 }
 
 // Token-exact membership check — plain String::indexOf() is unsafe here since
-// mode "1" is a textual substring of mode "10" in a comma-separated list.
+// id "1" is a textual substring of id "10" in a comma-separated list.
 bool cycleModeEnabled(const String& rawModes, int m) {
   int start = 0;
   int len = rawModes.length();
@@ -130,50 +146,58 @@ bool cycleModeEnabled(const String& rawModes, int m) {
   return false;
 }
 
-String normalizeCycleModes(const String& raw) {
+static int parseCycleList(const String& raw, int* out, int maxOut) {
   String modes = raw;
   modes.replace(" ", "");
-  String result;
-  bool seen[11] = {false};
+  int count = 0;
   int start = 0;
-  for (int i = 0; i <= modes.length(); ++i) {
-    if (i == modes.length() || modes.charAt(i) == ',') {
+  for (int i = 0; i <= (int)modes.length(); ++i) {
+    if (i == (int)modes.length() || modes.charAt(i) == ',') {
       String token = modes.substring(start, i);
       start = i + 1;
       if (token.length() == 0) continue;
       int m = token.toInt();
-      if (m >= 1 && m <= 10 && isValidCycleMode(m) && !seen[m]) {
-        if (result.length() > 0) result += ",";
-        result += String(m);
-        seen[m] = true;
-      }
+      if (!isValidCycleMode(m)) continue;
+      bool dup = false;
+      for (int k = 0; k < count; k++) if (out[k] == m) { dup = true; break; }
+      if (!dup && count < maxOut) out[count++] = m;
     }
   }
+  return count;
+}
+
+String normalizeCycleModes(const String& raw) {
+  int list[MAX_CYCLE_ENTRIES];
+  int n = parseCycleList(raw, list, MAX_CYCLE_ENTRIES);
+  String result;
+  for (int i = 0; i < n; i++) {
+    if (i > 0) result += ",";
+    result += String(list[i]);
+  }
   // Returns "" (not a hardcoded default) when no valid tokens remain — callers decide how
-  // to handle an empty result, since silently re-enabling modes would surprise the user.
+  // to handle an empty result, since silently re-enabling screens would surprise the user.
   return result;
 }
 
+static int firstCycleScreenId() {
+  const ScreenDef* s = cycleScreenAt(0);
+  return s ? s->legacyId : 0;
+}
+
 int getNextCycleMode(int currentMode, const String& rawModes) {
-  String modes = normalizeCycleModes(rawModes);
-  if (modes.length() == 0) return CYCLE_MODE_LIST[0];
-  int selectedModes[NUM_CYCLE_MODES];
-  int count = 0;
-  int start = 0;
-  for (int i = 0; i <= modes.length(); ++i) {
-    if (i == modes.length() || modes.charAt(i) == ',') {
-      String token = modes.substring(start, i);
-      start = i + 1;
-      if (token.length() == 0) continue;
-      selectedModes[count++] = token.toInt();
-      if (count >= NUM_CYCLE_MODES) break;
-    }
-  }
-  if (count == 0) return CYCLE_MODE_LIST[0];
-  for (int i = 0; i < count; ++i) {
-    if (selectedModes[i] == currentMode) {
-      return (i + 1 < count) ? selectedModes[i + 1] : selectedModes[0];
-    }
-  }
-  return selectedModes[0];
+  int list[MAX_CYCLE_ENTRIES];
+  int n = parseCycleList(rawModes, list, MAX_CYCLE_ENTRIES);
+  if (n == 0) return firstCycleScreenId();
+  for (int i = 0; i < n; ++i)
+    if (list[i] == currentMode) return list[(i + 1) % n];
+  return list[0];
+}
+
+int getPrevCycleMode(int currentMode, const String& rawModes) {
+  int list[MAX_CYCLE_ENTRIES];
+  int n = parseCycleList(rawModes, list, MAX_CYCLE_ENTRIES);
+  if (n == 0) return firstCycleScreenId();
+  for (int i = 0; i < n; ++i)
+    if (list[i] == currentMode) return list[(i + n - 1) % n];
+  return list[n - 1];
 }
