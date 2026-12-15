@@ -405,7 +405,14 @@ static bool fetchWeather() {
     }
     http.end();
   }
-  if (w->ok) {
+  // Forecast is polled every 10 s, but air quality changes slowly and has its own call budget:
+  // reuse the last value for 5 minutes. (Open-Meteo free tier: 10,000 calls/day.)
+  WeatherPtr prevW = hubWeather();
+  if (w->ok && prevW && prevW->aqiAt && millis() - prevW->aqiAt < 300000UL) {
+    w->aqi = prevW->aqi;
+    w->aqiAt = prevW->aqiAt;
+  } else if (w->ok) {
+    w->aqiAt = millis();
     String aqUrl = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=" + String(c.lat, 4) + "&longitude=" + String(c.lon, 4) + "&current=us_aqi";
     WiFiClientSecure client; client.setInsecure();
     HTTPClient http; http.setTimeout(5000);
@@ -552,7 +559,7 @@ static void hubTask(void*) {
     }
     if (stillNeeds(NEED_WEATHER) && tWeather.due(force)) {
       bool ok = fetchWeather();
-      tWeather.set(ok ? 5UL * 60000UL : 30000UL);   // weather changes slowly; retry sooner after a failure
+      tWeather.set(30000UL);   // refresh every 30 s (also the retry delay after a failure)
       worked = true;
     }
     if (stillNeeds(NEED_LAUNCH) && tLaunch.due(false)) {   // never forced: protect the API rate limit

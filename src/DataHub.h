@@ -74,6 +74,7 @@ struct WeatherInfo {
   bool  ok = false;
   float temp = 0, rain = 0, wind = 0, windDir = 0;
   int   humidity = 0, uv = 0, visibility = 0, aqi = -1;
+  unsigned long aqiAt = 0;   // when aqi was fetched (it is refreshed less often than the rest)
 };
 
 struct Launch {
