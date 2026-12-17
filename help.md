@@ -49,12 +49,12 @@ pio run -e esp32                     # build specific env
 
 ## Updating the device
 
-| Change | What to run |
-| :--- | :--- |
-| Firmware only (`src/`) | `pio run -t upload` (or OTA from the web UI, `/update`) |
-| Dashboard only (`data/index.html`, `script.js`, `style.css`) | `pio run -t uploadfs` (resets saved settings, see above) |
-| Both | `pio run -t upload && pio run -t uploadfs` |
-| Partition table changed | USB only: `pio run -t erase`, then upload firmware and filesystem |
+| Change                                                             | What to run                                                         |
+| :----------------------------------------------------------------- | :------------------------------------------------------------------ |
+| Firmware only (`src/`)                                           | `pio run -t upload` (or OTA from the web UI, `/update`)         |
+| Dashboard only (`data/index.html`, `script.js`, `style.css`) | `pio run -t uploadfs` (resets saved settings, see above)          |
+| Both                                                               | `pio run -t upload && pio run -t uploadfs`                        |
+| Partition table changed                                            | USB only: `pio run -t erase`, then upload firmware and filesystem |
 
 ## Flash space
 

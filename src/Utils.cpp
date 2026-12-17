@@ -10,9 +10,8 @@ float haversine(float lat1, float lon1, float lat2, float lon2) {
 String aqiLabel(int aqi) {
   if (aqi <= 50)  return "Good";
   if (aqi <= 100) return "Moderate";
-  if (aqi <= 150) return "Unhealthy*";
-  if (aqi <= 200) return "Unhealthy";
-  if (aqi <= 300) return "Very Bad";
+  if (aqi < AQI_UNHEALTHY) return "Poor";
+  if (aqi <= 300) return "Unhealthy";
   return "Hazardous";
 }
 const char* headingArrow(float track) {

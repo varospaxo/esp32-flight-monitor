@@ -41,7 +41,7 @@ static void drawWeather() {
   s_ver = w->version;
 
   int aqi = w->aqi;
-  uint16_t aqiColor = aqi > 150 ? TFT_RED : aqi > 100 ? TFT_ORANGE : aqi > 50 ? TFT_YELLOW : TFT_GREEN;
+  uint16_t aqiColor = aqi >= AQI_UNHEALTHY ? TFT_RED : aqi > 100 ? TFT_ORANGE : aqi > 50 ? TFT_YELLOW : TFT_GREEN;
   WCell cells[8] = {
     {"TEMPERATURE", TFT_YELLOW,  String(w->temp, 1) + " C",            TFT_WHITE},
     {"HUMIDITY",    TFT_CYAN,    String(w->humidity) + "%",            TFT_WHITE},

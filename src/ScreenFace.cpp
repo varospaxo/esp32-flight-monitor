@@ -197,7 +197,7 @@ static Mood weatherMood() {
   if (!B.haveWx) return M_NEUTRAL;
   bool day = B.hour >= 7 && B.hour < 18;
   if (B.rain > 0.2f)           return M_WET;
-  if (B.aqi >= 151)            return M_SICK;
+  if (B.aqi >= AQI_UNHEALTHY)  return M_SICK;
   if (B.uv >= 7 && day)        return M_COOL;
   return M_NEUTRAL;
 }
@@ -576,7 +576,7 @@ static void renderFace(unsigned long now) {
 static String weatherNote() {
   if (!B.haveWx) return "weather...";
   if (B.rain > 0.2f)  return "RAIN";
-  if (B.aqi >= 151)   return "BAD AIR";
+  if (B.aqi >= AQI_UNHEALTHY) return "BAD AIR";
   if (B.uv >= 7)      return "UV" + String(B.uv);
   return "";
 }

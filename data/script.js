@@ -353,7 +353,7 @@ function renderWeather(lines) {
     }
   }
 
-  let aqiColor = aqiVal > 150 ? C.RED : aqiVal > 100 ? C.ORANGE : aqiVal > 50 ? C.YELLOW : C.GREEN;
+  let aqiColor = aqiVal >= 200 ? C.RED : aqiVal > 100 ? C.ORANGE : aqiVal > 50 ? C.YELLOW : C.GREEN;
   if (aqiVal < 0) aqiColor = C.WHITE;
 
   const cells = [
