@@ -6,18 +6,22 @@
 #include <WiFi.h>
 #include <LittleFS.h>
 
-// Network info plus "Forget WiFi" and "Factory reset" (each needs a confirm tap).
+// Network info plus "Forget WiFi" and "Factory reset" and "Reboot" (each needs a confirm tap).
 
 extern const ScreenDef kScreenNetwork;
 
 #define NET_FORGET_X   4
 #define NET_FORGET_Y   198
-#define NET_FORGET_W   150
+#define NET_FORGET_W   100
 #define NET_FORGET_H   32
-#define NET_RESET_X    166
+#define NET_RESET_X    110
 #define NET_RESET_Y    198
-#define NET_RESET_W    150
+#define NET_RESET_W    100
 #define NET_RESET_H    32
+#define NET_REBOOT_X   216
+#define NET_REBOOT_Y   198
+#define NET_REBOOT_W   100
+#define NET_REBOOT_H   32
 #define NET_CONFIRM_X  36
 #define NET_CONFIRM_Y  150
 #define NET_CONFIRM_W  110
@@ -28,7 +32,7 @@ extern const ScreenDef kScreenNetwork;
 #define NET_CANCEL_H   36
 #define NET_CONFIRM_TIMEOUT_MS 6000UL
 
-enum NetPending { NET_NONE = 0, NET_FORGET_ARMED = 1, NET_RESET_ARMED = 2 };
+enum NetPending { NET_NONE = 0, NET_FORGET_ARMED = 1, NET_RESET_ARMED = 2, NET_REBOOT_ARMED = 3 };
 static int s_pending = NET_NONE;
 static unsigned long s_armedAt = 0;
 
@@ -149,8 +153,8 @@ static void drawNetwork() {
 
   if (s_pending != NET_NONE) {
     // Confirmation overlay: blocks all other taps until CONFIRM/CANCEL or timeout
-    const char* title  = (s_pending == NET_FORGET_ARMED) ? "FORGET WIFI?" : "FACTORY RESET?";
-    const char* detail = (s_pending == NET_FORGET_ARMED) ? "Reboots into AP mode" : "Erases ALL settings";
+    const char* title  = (s_pending == NET_FORGET_ARMED) ? "FORGET WIFI?" : (s_pending == NET_REBOOT_ARMED) ? "REBOOT?" : "FACTORY RESET?";
+    const char* detail = (s_pending == NET_FORGET_ARMED) ? "Reboots into AP mode" : (s_pending == NET_REBOOT_ARMED) ? "Restarts the device" : "Erases ALL settings";
     tft.fillRect(0, 100, 320, 100, TFT_BLACK);
     tft.drawRect(2, 100, 316, 100, TFT_RED);
     tft.setTextDatum(MC_DATUM);
@@ -166,6 +170,7 @@ static void drawNetwork() {
   } else {
     drawButton(NET_FORGET_X, NET_FORGET_Y, NET_FORGET_W, NET_FORGET_H, false, "FORGET WIFI");
     drawButton(NET_RESET_X,  NET_RESET_Y,  NET_RESET_W,  NET_RESET_H,  false, "FACTORY RESET");
+    drawButton(NET_REBOOT_X, NET_REBOOT_Y, NET_REBOOT_W, NET_REBOOT_H, false, "REBOOT");
   }
   screenClaim(&kScreenNetwork);
 }
@@ -179,6 +184,13 @@ static void doForgetWifi() {
   drawText(ok ? "WIFI FORGOTTEN\nREBOOTING..." : "SAVE FAILED");
   delay(800);
   if (ok) ESP.restart();
+}
+
+static void doReboot() {
+  Log.println("Network info: Reboot CONFIRMED");
+  drawText("REBOOTING...");
+  delay(800);
+  ESP.restart();
 }
 
 static void doFactoryReset() {
@@ -204,7 +216,9 @@ static bool onTapNetwork(uint16_t tx, uint16_t ty) {
     if (inRect(x, y, NET_CONFIRM_X, NET_CONFIRM_Y, NET_CONFIRM_W, NET_CONFIRM_H)) {
       int armed = s_pending;
       s_pending = NET_NONE;
-      if (armed == NET_FORGET_ARMED) doForgetWifi(); else doFactoryReset();
+      if (armed == NET_FORGET_ARMED) doForgetWifi();
+      else if (armed == NET_REBOOT_ARMED) doReboot();
+      else doFactoryReset();
       return true;
     }
     if (inRect(x, y, NET_CANCEL_X, NET_CANCEL_Y, NET_CANCEL_W, NET_CANCEL_H)) {
@@ -223,6 +237,11 @@ static bool onTapNetwork(uint16_t tx, uint16_t ty) {
   if (inRect(x, y, NET_RESET_X, NET_RESET_Y, NET_RESET_W, NET_RESET_H)) {
     s_pending = NET_RESET_ARMED; s_armedAt = millis();
     Log.println("Network info: Factory Reset armed, awaiting confirmation");
+    return true;
+  }
+  if (inRect(x, y, NET_REBOOT_X, NET_REBOOT_Y, NET_REBOOT_W, NET_REBOOT_H)) {
+    s_pending = NET_REBOOT_ARMED; s_armedAt = millis();
+    Log.println("Network info: Reboot armed, awaiting confirmation");
     return true;
   }
   return false;

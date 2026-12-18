@@ -346,7 +346,7 @@ static void updateBrain(unsigned long now, float dt) {
 
   // Fall asleep when left alone (sooner at night)
   unsigned long idle = now - B.lastTouch;
-  if (!B.asleep && !B.touching && idle > (isNight() ? 45000UL : 160000UL)) {
+  if (!B.asleep && !B.touching && idle > (isNight() ? 600000UL : 900000UL)) {
     B.asleep = true;
     speak(PICK(Q_ZZZ), 4000);
   }
